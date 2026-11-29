@@ -65,6 +65,11 @@ button { font: inherit; color: inherit; }
 .results li button small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .results .src { display: inline-block; font-size: 10px; line-height: 1; padding: 3px 5px; border-radius: 4px; background: var(--surface); color: var(--muted); margin-right: 6px; vertical-align: 1px; letter-spacing: .04em; }
 .results li.note { padding: 8px 12px; font-size: 12px; color: var(--muted); }
+.results li.hhead { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.results li.hhead button { width: auto; padding: 0; border: 0; color: var(--goal); font-size: 12px; }
+.results li.h { display: flex; }
+.results li.h > button:first-child { flex: 1; min-width: 0; }
+.results li.h button.x { width: 44px; flex: none; text-align: center; color: var(--muted); font-size: 18px; padding: 0; }
 .fab:disabled { opacity: .4; }
 
 /* ---------- street view preview ---------- */
@@ -166,7 +171,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 <div class="top">
   <div class="search">
     <form id="searchForm" role="search">
-      <input id="q" type="search" placeholder="場所・駅・住所・座標を検索" autocomplete="off" enterkeyhint="search">
+      <input id="q" type="search" placeholder="場所・駅・住所を検索" autocomplete="off" enterkeyhint="search">
       <button type="submit" aria-label="検索">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       </button>
@@ -758,6 +763,7 @@ $('searchForm').addEventListener('submit', async e => {
   if (failed) { const li = document.createElement('li'); li.className = 'note'; li.textContent = `${failed}件の検索先に接続できませんでした`; ul.appendChild(li); }
 });
 function showSearchPin(it) {
+  addHist(it);
   if (searchPin) map.removeLayer(searchPin);
   map.setView([it.lat, it.lng], Math.max(map.getZoom(), 16));
   searchPin = L.marker([it.lat, it.lng]).addTo(map);
@@ -770,7 +776,53 @@ function showSearchPin(it) {
   const wrap = document.createElement('div'); wrap.appendChild(title); box.appendChild(add); box.appendChild(del); wrap.appendChild(box);
   searchPin.bindPopup(wrap, { closeButton: false }).openPopup();
 }
-$('q').addEventListener('input', () => { if (!$('q').value) $('results').hidden = true; });
+/* ---------- search history (kept on this device only) ---------- */
+const HIST_KEY = 'pocket-route-history';
+const HIST_MAX = 30;
+function loadHist() { try { const h = JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); return Array.isArray(h) ? h : []; } catch (e) { return []; } }
+function saveHist(h) { try { localStorage.setItem(HIST_KEY, JSON.stringify(h)); } catch (e) {} }
+const samePlace = (a, b) => a.title === b.title && hav([a.lat, a.lng], [b.lat, b.lng]) < 0.05;
+function addHist(it) {
+  const h = loadHist().filter(x => !samePlace(x, it));
+  h.unshift({ title: it.title, sub: it.sub, lat: it.lat, lng: it.lng, src: it.src, t: Date.now() });
+  saveHist(h.slice(0, HIST_MAX));
+}
+function whenText(t) {
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  const days = Math.floor((d0 - new Date(t).setHours(0, 0, 0, 0)) / 864e5) * -1;
+  if (days === 0) return '今日';
+  if (days === 1) return '昨日';
+  if (days < 7) return `${days}日前`;
+  const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+let histClearArmed = null;
+function showHistory() {
+  const ul = $('results'), h = loadHist();
+  ul.innerHTML = '';
+  if (!h.length) { ul.hidden = true; return; }
+  const head = document.createElement('li'); head.className = 'hhead';
+  const lbl = document.createElement('span'); lbl.textContent = '最近検索した地点';
+  const clr = document.createElement('button'); clr.type = 'button'; clr.textContent = 'すべて消去';
+  clr.onclick = () => {
+    if (!histClearArmed) { clr.textContent = 'もう一度押すと消去'; histClearArmed = setTimeout(() => { clr.textContent = 'すべて消去'; histClearArmed = null; }, 2500); return; }
+    clearTimeout(histClearArmed); histClearArmed = null; saveHist([]); showHistory();
+  };
+  head.appendChild(lbl); head.appendChild(clr); ul.appendChild(head);
+  for (const it of h) {
+    const li = document.createElement('li'); li.className = 'h';
+    const btn = document.createElement('button'); btn.type = 'button';
+    const tag = document.createElement('span'); tag.className = 'src'; tag.textContent = it.src || '履歴';
+    btn.appendChild(tag); btn.appendChild(document.createTextNode(it.title));
+    const sm = document.createElement('small'); sm.textContent = `${whenText(it.t)}${it.sub ? '・' + it.sub : ''}`; btn.appendChild(sm);
+    btn.onclick = () => { ul.hidden = true; $('q').blur(); showSearchPin(it); };
+    const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '×'; x.setAttribute('aria-label', `${it.title} を履歴から削除`);
+    x.onclick = () => { saveHist(loadHist().filter(y => !samePlace(y, it))); showHistory(); };
+    li.appendChild(btn); li.appendChild(x); ul.appendChild(li);
+  }
+  ul.hidden = false;
+}
+$('q').addEventListener('focus', () => { if (!$('q').value.trim()) showHistory(); });
+$('q').addEventListener('input', () => { if (!$('q').value.trim()) showHistory(); });
 
 /* ================= location ================= */
 $('locate').onclick = () => {
