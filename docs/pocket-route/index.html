@@ -63,6 +63,28 @@ button { font: inherit; color: inherit; }
 .results { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); max-height: 45vh; overflow-y: auto; }
 .results li button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 10px 12px; border-bottom: 1px solid var(--line); }
 .results li button small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.results .src { display: inline-block; font-size: 10px; line-height: 1; padding: 3px 5px; border-radius: 4px; background: var(--surface); color: var(--muted); margin-right: 6px; vertical-align: 1px; letter-spacing: .04em; }
+.results li.note { padding: 8px 12px; font-size: 12px; color: var(--muted); }
+.fab:disabled { opacity: .4; }
+
+/* ---------- street view preview ---------- */
+.sv { position: absolute; z-index: 1100; top: 0; left: 0; right: 0; background: var(--bg); box-shadow: var(--shadow);
+  border-radius: 0 0 16px 16px;
+  padding: calc(env(safe-area-inset-top, 0px) + 8px) max(12px, env(safe-area-inset-right, 0px)) 10px max(12px, env(safe-area-inset-left, 0px));
+  display: flex; flex-direction: column; gap: 8px; }
+.sv .view { height: 32vh; min-height: 180px; border-radius: 10px; overflow: hidden; background: var(--surface); display: grid; place-items: center; }
+.sv iframe { width: 100%; height: 100%; border: 0; display: block; }
+.sv .nokey { padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.6; max-width: 460px; }
+.sv .nokey p { margin: 0; color: var(--muted); font-size: 12px; }
+.sv .nokey .keyrow { display: flex; gap: 6px; }
+.sv .nokey input { flex: 1; min-width: 0; font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+.sv .meta { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; gap: 8px; }
+.sv .ctrl { display: flex; gap: 6px; align-items: center; }
+.sv .ctrl input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); }
+.sv button.b { border: 0; background: var(--surface); border-radius: 8px; padding: 8px 10px; font-size: 13px; white-space: nowrap; }
+.sv button.b.primary { background: var(--accent); color: var(--accent-fg); font-weight: 700; }
+.sv-arrow { width: 26px; height: 26px; display: grid; place-items: center; }
+.sv-arrow svg { width: 26px; height: 26px; filter: drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
 .fab {
   width: 44px; height: 44px; flex: none; border-radius: 12px; border: 0;
   background: var(--bg); box-shadow: var(--shadow); display: grid; place-items: center;
@@ -144,16 +166,34 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 <div class="top">
   <div class="search">
     <form id="searchForm" role="search">
-      <input id="q" type="search" placeholder="場所を検索（例：江ノ島）" autocomplete="off" enterkeyhint="search">
+      <input id="q" type="search" placeholder="場所・駅・住所・座標を検索" autocomplete="off" enterkeyhint="search">
       <button type="submit" aria-label="検索">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       </button>
     </form>
     <ul class="results" id="results" hidden></ul>
   </div>
+  <button class="fab" id="svBtn" aria-label="ストリートビューでプレビュー" disabled>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><path d="M9 21v-6H7.5V10a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v5H15v6z"/></svg>
+  </button>
   <button class="fab" id="locate" aria-label="現在地へ移動">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
   </button>
+</div>
+
+<div class="sv" id="sv" hidden>
+  <div class="view" id="svView"></div>
+  <div class="meta"><span id="svPos">0.0 km / 0.0 km</span><span id="svHead"></span></div>
+  <div class="ctrl">
+    <button class="b" id="svPrev" aria-label="200m戻る">◀ 200m</button>
+    <input type="range" id="svRange" min="0" max="1000" step="1" value="0" aria-label="ルート上の位置">
+    <button class="b" id="svNext" aria-label="200m進む">200m ▶</button>
+  </div>
+  <div class="ctrl">
+    <button class="b primary" id="svExt" style="flex:1">Googleマップで開く</button>
+    <button class="b" id="svKeyBtn">APIキー</button>
+    <button class="b" id="svClose">閉じる</button>
+  </div>
 </div>
 
 <div class="sheet" id="sheet">
@@ -419,6 +459,7 @@ async function render() {
   updateButtons();
   if (points.length < 2) {
     lineLayer.clearLayers(); track = [];
+    if (!$('sv').hidden) closeSv();
     updateStats(); drawChart(); save();
     return;
   }
@@ -451,6 +492,7 @@ async function render() {
   if (failedCount) toast('道なりのルートが見つからない区間を直線（点線）でつなぎました');
   else if (fallbackCount) toast(`大通り優先で計算できなかったため、通常のロードで計算しました（${lastRouteError.slice(0, 80)}）`);
   updateStats(); drawChart(); save();
+  updateSv(true);
 }
 
 function drawMarkers() {
@@ -493,6 +535,7 @@ function updateButtons() {
   $('reverse').disabled = points.length < 2;
   $('clear').disabled = points.length === 0;
   $('save').disabled = points.length < 2;
+  $('svBtn').disabled = points.length < 2;
 }
 
 /* ================= elevation chart ================= */
@@ -559,6 +602,7 @@ function chartHover(ev) {
   const d = Math.min(gm.total, Math.max(0, (ev.clientX - r.left - gm.L0) / gm.w * gm.total));
   drawChart(d);
   const p = nearest(d);
+  if (!$('sv').hidden) { svD = d; updateSv(); }
   if (!hoverMarker) hoverMarker = L.marker([p.lat, p.lng], { icon: L.divIcon({ className: '', html: '<div class="hover-dot"></div>', iconSize: [14, 14], iconAnchor: [7, 7] }), interactive: false, zIndexOffset: 2000 }).addTo(map);
   else hoverMarker.setLatLng([p.lat, p.lng]);
 }
@@ -623,31 +667,109 @@ function buildSpeed() {
 }
 $('speed').onchange = e => { speed = +e.target.value; updateStats(); save(); };
 
-/* ================= search ================= */
+/* ================= search =================
+   Sources, queried in parallel:
+   - 座標 / Google マップのリンク（貼り付け）
+   - 駅名: HeartRails Express (JSONP)
+   - 施設・地名: OpenStreetMap Nominatim
+   - 住所・地名: 国土地理院 地名検索 */
+let searchPin = null;
+const timeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+function jsonp(url, cbParam) {
+  return new Promise((resolve, reject) => {
+    const name = '__pr' + Math.random().toString(36).slice(2);
+    const sc = document.createElement('script');
+    window[name] = d => { delete window[name]; sc.remove(); resolve(d); };
+    sc.onerror = () => { delete window[name]; sc.remove(); reject(new Error('jsonp')); };
+    sc.src = url + (url.includes('?') ? '&' : '?') + cbParam + '=' + name;
+    document.head.appendChild(sc);
+  });
+}
+function parseCoords(q) {
+  const pats = [/@(-?\d+\.\d+),(-?\d+\.\d+)/, /[?&](?:q|query|ll|center|viewpoint|destination)=(-?\d+\.\d+)(?:,|%2C)\s*(-?\d+\.\d+)/i, /^\s*(-?\d+(?:\.\d+)?)\s*[,，\s]\s*(-?\d+(?:\.\d+)?)\s*$/];
+  for (const re of pats) {
+    const m = q.match(re); if (!m) continue;
+    let lat = +m[1], lng = +m[2];
+    if (Math.abs(lat) > 90) [lat, lng] = [lng, lat];
+    if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return [{ title: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, sub: '座標', lat, lng, src: '座標' }];
+  }
+  return [];
+}
+const distFromCenter = it => { const c = map.getCenter(); return hav([c.lat, c.lng], [it.lat, it.lng]); };
+async function searchStations(q) {
+  const name = q.replace(/\s+/g, '').replace(/駅$/, '');
+  if (!name || name.length > 15) return [];
+  const d = await jsonp(`https://express.heartrails.com/api/json?method=getStations&name=${encodeURIComponent(name)}`, 'jsonp');
+  const byKey = new Map();
+  for (const st of (d && d.response && d.response.station) || []) {
+    const k = st.name + '|' + st.prefecture;
+    if (!byKey.has(k)) byKey.set(k, { title: st.name + '駅', lines: [st.line], pref: st.prefecture, lat: +st.y, lng: +st.x, src: '駅' });
+    else byKey.get(k).lines.push(st.line);
+  }
+  return [...byKey.values()].map(x => ({ ...x, sub: `${x.pref}・${x.lines.slice(0, 3).join('、')}${x.lines.length > 3 ? ' ほか' : ''}` }))
+    .sort((x, y) => distFromCenter(x) - distFromCenter(y));
+}
+async function searchOsm(q) {
+  const c = map.getCenter();
+  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=ja&countrycodes=jp&q=${encodeURIComponent(q)}&viewbox=${c.lng - 1},${c.lat + 1},${c.lng + 1},${c.lat - 1}`;
+  const list = await (await fetch(url, { headers: { 'Accept': 'application/json' } })).json();
+  return list.map(it => {
+    const parts = (it.display_name || '').split(',').map(x => x.trim());
+    return { title: it.name || parts[0], sub: parts.slice(1, 4).reverse().join(' '), lat: +it.lat, lng: +it.lon, src: 'OSM' };
+  });
+}
+async function searchGsi(q) {
+  const list = await (await fetch(`https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(q)}`)).json();
+  return list.map(it => ({ title: it.properties.title, sub: '住所・地名（国土地理院）', lat: +it.geometry.coordinates[1], lng: +it.geometry.coordinates[0], src: '住所' }))
+    .sort((x, y) => distFromCenter(x) - distFromCenter(y)).slice(0, 8);
+}
+
 $('searchForm').addEventListener('submit', async e => {
   e.preventDefault();
   const q = $('q').value.trim(); if (!q) return;
   $('q').blur();
-  const ul = $('results'); ul.innerHTML = '<li><button disabled>検索中…</button></li>'; ul.hidden = false;
-  try {
-    const c = map.getCenter();
-    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=ja&countrycodes=jp&q=${encodeURIComponent(q)}&viewbox=${c.lng - 1},${c.lat + 1},${c.lng + 1},${c.lat - 1}`;
-    const r = await fetch(url, { headers: { 'Accept': 'application/json' } });
-    const list = await r.json();
-    ul.innerHTML = '';
-    if (!list.length) { ul.innerHTML = '<li><button disabled>見つかりませんでした</button></li>'; return; }
-    for (const it of list) {
-      const li = document.createElement('li'); const b = document.createElement('button');
-      const parts = (it.display_name || '').split(',').map(s => s.trim());
-      b.textContent = it.name || parts[0];
-      const sm = document.createElement('small'); sm.textContent = parts.slice(1, 4).reverse().join(' '); b.appendChild(sm);
-      b.onclick = () => { ul.hidden = true; map.setView([+it.lat, +it.lon], 15); };
-      li.appendChild(b); ul.appendChild(li);
-    }
-  } catch (err) {
-    ul.innerHTML = '<li><button disabled>検索できませんでした。通信状態を確認してください</button></li>';
+  const ul = $('results'); ul.innerHTML = '<li class="note">検索中…</li>'; ul.hidden = false;
+  const coords = parseCoords(q);
+  const sources = coords.length ? [] : [searchStations(q), searchOsm(q), searchGsi(q)].map(p => timeout(p, 8000));
+  const settled = await Promise.allSettled(sources);
+  const items = [...coords];
+  let failed = 0;
+  for (const r of settled) { if (r.status === 'fulfilled') items.push(...r.value); else failed++; }
+  // drop near-duplicates (same title within 300 m)
+  const uniq = [];
+  for (const it of items) {
+    if (!isFinite(it.lat) || !isFinite(it.lng)) continue;
+    if (uniq.some(u => u.title === it.title && hav([u.lat, u.lng], [it.lat, it.lng]) < 0.3)) continue;
+    uniq.push(it);
   }
+  ul.innerHTML = '';
+  if (!uniq.length) {
+    ul.innerHTML = `<li class="note">${failed === sources.length && failed ? '検索できませんでした。通信状態を確認してください' : '見つかりませんでした。駅名・住所・施設名で試すか、Googleマップのリンクや座標を貼り付けてください'}</li>`;
+    return;
+  }
+  for (const it of uniq.slice(0, 20)) {
+    const li = document.createElement('li'); const btn = document.createElement('button');
+    const tag = document.createElement('span'); tag.className = 'src'; tag.textContent = it.src;
+    btn.appendChild(tag); btn.appendChild(document.createTextNode(it.title));
+    const sm = document.createElement('small'); sm.textContent = it.sub; btn.appendChild(sm);
+    btn.onclick = () => { ul.hidden = true; showSearchPin(it); };
+    li.appendChild(btn); ul.appendChild(li);
+  }
+  if (failed) { const li = document.createElement('li'); li.className = 'note'; li.textContent = `${failed}件の検索先に接続できませんでした`; ul.appendChild(li); }
 });
+function showSearchPin(it) {
+  if (searchPin) map.removeLayer(searchPin);
+  map.setView([it.lat, it.lng], Math.max(map.getZoom(), 16));
+  searchPin = L.marker([it.lat, it.lng]).addTo(map);
+  const box = document.createElement('div'); box.className = 'pop';
+  const add = document.createElement('button'); add.textContent = 'ルートに追加';
+  add.onclick = () => { map.removeLayer(searchPin); searchPin = null; pushUndo(); points.push({ lat: it.lat, lng: it.lng }); render(); };
+  const del = document.createElement('button'); del.textContent = '閉じる';
+  del.onclick = () => { map.removeLayer(searchPin); searchPin = null; };
+  const title = document.createElement('div'); title.textContent = it.title; title.style.cssText = 'font-weight:700;margin-bottom:6px;color:#1b2026';
+  const wrap = document.createElement('div'); wrap.appendChild(title); box.appendChild(add); box.appendChild(del); wrap.appendChild(box);
+  searchPin.bindPopup(wrap, { closeButton: false }).openPopup();
+}
 $('q').addEventListener('input', () => { if (!$('q').value) $('results').hidden = true; });
 
 /* ================= location ================= */
@@ -718,6 +840,100 @@ $('download').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
   toast(`${f.name} を保存しました`);
   closeSave();
+};
+
+/* ================= street view preview =================
+   Without a key: opens Google Maps (app) at the point, facing along the route.
+   With a Maps Embed API key (free, unlimited): shows Street View inside the page. */
+const GKEY_STORE = 'pocket-route-gkey';
+let svD = 0, svTimer = null, svMarker = null, svFrameUrl = '', sheetWasCollapsed = false;
+const getKey = () => { try { return localStorage.getItem(GKEY_STORE) || ''; } catch (e) { return ''; } };
+function bearingAt(d) {
+  const p = nearest(d);
+  const total = track[track.length - 1].d;
+  const q = nearest(Math.min(total, d + 0.03));
+  const a = (q === p) ? nearest(Math.max(0, d - 0.03)) : p, b = (q === p) ? p : q;
+  const toR = Math.PI / 180;
+  const y = Math.sin((b.lng - a.lng) * toR) * Math.cos(b.lat * toR);
+  const x = Math.cos(a.lat * toR) * Math.sin(b.lat * toR) - Math.sin(a.lat * toR) * Math.cos(b.lat * toR) * Math.cos((b.lng - a.lng) * toR);
+  return (Math.atan2(y, x) / toR + 360) % 360;
+}
+const compass = h => ['北', '北東', '東', '南東', '南', '南西', '西', '北西'][Math.round(h / 45) % 8];
+function svPoint() { const p = nearest(svD); return { p, h: Math.round(bearingAt(svD)) }; }
+function svExtUrl() { const { p, h } = svPoint(); return `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.lat.toFixed(6)},${p.lng.toFixed(6)}&heading=${h}&pitch=0&fov=90`; }
+function renderSvView() {
+  const view = $('svView'), key = getKey();
+  $('svKeyBtn').textContent = key ? 'キー削除' : 'APIキー';
+  $('svKeyBtn').hidden = !key;
+  if (!key) {
+    svFrameUrl = '';
+    view.innerHTML = `<div class="nokey">
+      <div>「Googleマップで開く」で、この地点のストリートビューを進行方向に向けて開きます。</div>
+      <p>Google の Maps Embed API キー（無料・回数無制限）を入れると、この画面の中で表示しながら 200m ずつ進められます。</p>
+      <div class="keyrow"><input id="svKeyIn" type="text" placeholder="APIキーを貼り付け" autocomplete="off" spellcheck="false"><button class="b primary" id="svKeySave">保存</button></div>
+    </div>`;
+    $('svKeySave').onclick = () => {
+      const v = $('svKeyIn').value.trim(); if (!v) return;
+      try { localStorage.setItem(GKEY_STORE, v); } catch (e) {}
+      renderSvView(); updateSv();
+    };
+    return;
+  }
+  if (!view.querySelector('iframe')) {
+    view.innerHTML = '';
+    const f = document.createElement('iframe');
+    f.setAttribute('allowfullscreen', ''); f.setAttribute('loading', 'eager'); f.setAttribute('referrerpolicy', 'no-referrer-when-downgrade');
+    f.title = 'ストリートビュー';
+    view.appendChild(f);
+  }
+}
+function updateSv(immediate) {
+  if ($('sv').hidden || track.length < 2) return;
+  const total = track[track.length - 1].d;
+  svD = Math.min(total, Math.max(0, svD));
+  const { p, h } = svPoint();
+  $('svPos').textContent = `${svD.toFixed(1)} km / ${total.toFixed(1)} km`;
+  $('svHead').textContent = `進行方向 ${compass(h)}（${h}°）`;
+  $('svRange').value = String(Math.round(svD / total * 1000));
+  const icon = L.divIcon({ className: '', html: `<div class="sv-arrow"><svg viewBox="0 0 24 24" style="transform:rotate(${h}deg)"><path d="M12 2 20 21 12 16 4 21z" fill="#ffd400" stroke="#1b2026" stroke-width="1.6" stroke-linejoin="round"/></svg></div>`, iconSize: [26, 26], iconAnchor: [13, 13] });
+  if (!svMarker) svMarker = L.marker([p.lat, p.lng], { icon, interactive: false, zIndexOffset: 3000 }).addTo(map);
+  else { svMarker.setLatLng([p.lat, p.lng]); svMarker.setIcon(icon); }
+  // keep the arrow inside the strip of map between the preview panel and the bottom sheet
+  const sz = map.getSize(), top = $('sv').offsetHeight, bottom = sz.y - $('sheet').offsetHeight;
+  const pt = map.latLngToContainerPoint([p.lat, p.lng]);
+  if (pt.y < top + 30 || pt.y > bottom - 30 || pt.x < 30 || pt.x > sz.x - 30)
+    map.panBy([pt.x - sz.x / 2, pt.y - (top + bottom) / 2], { animate: !immediate });
+  const f = $('svView').querySelector('iframe');
+  if (f) {
+    const url = `https://www.google.com/maps/embed/v1/streetview?key=${encodeURIComponent(getKey())}&location=${p.lat.toFixed(6)},${p.lng.toFixed(6)}&heading=${h}&pitch=0&fov=90`;
+    clearTimeout(svTimer);
+    if (url !== svFrameUrl) svTimer = setTimeout(() => { svFrameUrl = url; f.src = url; }, immediate ? 0 : 350);
+  }
+}
+function openSv() {
+  if (track.length < 2) return;
+  $('sv').hidden = false; document.querySelector('.top').hidden = true;
+  sheetWasCollapsed = $('sheet').classList.contains('collapsed'); $('sheet').classList.add('collapsed');
+  map.getContainer().querySelector('.leaflet-top.leaflet-right').style.visibility = 'hidden';
+  renderSvView(); updateSv(true);
+}
+function closeSv() {
+  $('sv').hidden = true; document.querySelector('.top').hidden = false;
+  if (!sheetWasCollapsed) { $('sheet').classList.remove('collapsed'); setTimeout(() => drawChart(), 0); }
+  map.getContainer().querySelector('.leaflet-top.leaflet-right').style.visibility = '';
+  if (svMarker) { map.removeLayer(svMarker); svMarker = null; }
+  const f = $('svView').querySelector('iframe'); if (f) f.src = 'about:blank';
+  svFrameUrl = '';
+}
+$('svBtn').onclick = openSv;
+$('svClose').onclick = closeSv;
+$('svPrev').onclick = () => { svD -= 0.2; updateSv(true); };
+$('svNext').onclick = () => { svD += 0.2; updateSv(true); };
+$('svRange').oninput = e => { svD = +e.target.value / 1000 * track[track.length - 1].d; updateSv(); };
+$('svExt').onclick = () => { const a = document.createElement('a'); a.href = svExtUrl(); a.target = '_blank'; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); };
+$('svKeyBtn').onclick = () => {
+  if (getKey()) { try { localStorage.removeItem(GKEY_STORE); } catch (e) {} toast('APIキーを削除しました'); }
+  renderSvView(); updateSv(true);
 };
 
 /* ================= toast ================= */

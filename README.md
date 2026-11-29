@@ -10,7 +10,7 @@ DriftTrack 社向けの、製品企画の共有資料です。
 | [スタートシグナル 2 グレード案（Lite 廃止案）](docs/startsignal/start-signal-2grades.html) | Lite をなくし Pro／Standard の 2 グレードにした場合の比較案 |
 | [プラネタリウム](docs/planetarium/index.html) | 地上の好きな地点から、いまの時刻の空を再現する 3D ビューア（スマホの向きで見回せる。流星群の時期は放射点から流星が流れる）。宇宙飛行版 `flight.html` 付き。パスワード保護なし |
 | [mountainVR（稜線 AR）](docs/mountainvr/index.html) | 現在地から見える山並みを標高データで再現し、山頂に山名と標高を表示する VR（カメラ映像に重ねる AR モード付き）。パスワード保護なし |
-| [Pocket Route](docs/pocket-route/index.html) | スマホで自転車ルートを引いて GPX で保存するツール（ロード／大通り優先／裏道ロード／街乗り、標高グラフ、COOSPO アプリへ共有）。パスワード保護なし |
+| [Pocket Route](docs/pocket-route/index.html) | スマホで自転車ルートを引いて GPX で保存するツール（ロード／大通り優先／裏道ロード／街乗り、標高グラフ、駅・住所・施設の検索、ストリートビューでの下見、COOSPO アプリへ共有）。パスワード保護なし |
 
 資料はパスワードで保護されています。ページを開いて、共有されたパスワードを入力してください。
 
