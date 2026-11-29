@@ -201,10 +201,10 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 
 /* ================= settings ================= */
 const PROFILES = {
-  road:  { label: 'ロード',   brouter: 'fastbike',            speed: 24 },
+  road:  { label: 'ロード',     brouter: 'fastbike',            speed: 24 },
+  main:  { label: '大通り優先', custom: true,                   speed: 24 },
   quiet: { label: '裏道ロード', brouter: 'fastbike-lowtraffic', speed: 22 },
-  city:  { label: '街乗り',   brouter: 'trekking',            speed: 15 },
-  line:  { label: '直線',     brouter: null,                  speed: 20 },
+  city:  { label: '街乗り',     brouter: 'trekking',            speed: 15 },
 };
 const SPEEDS = [12, 15, 18, 20, 22, 24, 26, 28, 30];
 const STORE_KEY = 'pocket-route-v1';
@@ -263,28 +263,133 @@ function load() {
 const key = (a, b) => `${profile}|${a.lat.toFixed(6)},${a.lng.toFixed(6)}|${b.lat.toFixed(6)},${b.lng.toFixed(6)}`;
 const straight = (a, b, failed) => ({ coords: [[a.lat, a.lng, null], [b.lat, b.lng, null]], failed });
 
-function getSeg(a, b) {
-  const p = PROFILES[profile].brouter;
-  if (!p) return Promise.resolve(straight(a, b, false));
-  const k = key(a, b);
-  if (segCache.has(k)) return segCache.get(k);
-  const url = `${BROUTER}?lonlats=${a.lng.toFixed(6)},${a.lat.toFixed(6)}|${b.lng.toFixed(6)},${b.lat.toFixed(6)}&profile=${p}&alternativeidx=0&format=geojson`;
+/* 大通り優先: BRouter custom profile.
+   Prefers trunk / primary / secondary roads, but respects every bicycle restriction:
+   motorways, motorroad=yes (自動車専用道路), bicycle=no / dismount / use_sidepath,
+   vehicle=no, access=no/private, oneway, footways without bicycle=yes, steps, ferries. */
+const MAIN_PROFILE = `# Pocket Route: main roads, bicycle-legal only
+---context:global
+assign validForBikes = 1
+assign downhillcost = 0
+assign downhillcutoff = 1.5
+assign uphillcost = 0
+assign uphillcutoff = 1.5
+
+---context:way
+assign turncost = switch junction=roundabout 0 60
+assign initialcost = 0
+
+assign defaultaccess =
+       switch access=
+              not motorroad=yes
+              switch access=private|no 0 1
+
+assign bikeaccess =
+       switch bicycle=
+              switch vehicle=
+                     defaultaccess
+                     switch vehicle=private|no 0 1
+              switch bicycle=private|no|dismount|use_sidepath 0 1
+
+assign badoneway =
+       switch reversedirection=yes
+              switch oneway=
+                     junction=roundabout
+                     oneway=yes|true|1
+              oneway=-1
+
+assign onewaypenalty =
+       switch badoneway
+              switch oneway:bicycle=no 0
+                     switch cycleway=opposite|opposite_lane|opposite_track 0 10000
+              0
+
+assign roadcost =
+       switch highway=motorway|motorway_link 10000
+       switch highway=trunk|trunk_link 1.0
+       switch highway=primary|primary_link 1.0
+       switch highway=secondary|secondary_link 1.15
+       switch highway=tertiary|tertiary_link 1.4
+       switch highway=cycleway 1.4
+       switch highway=unclassified 1.8
+       switch highway=residential|living_street 2.0
+       switch highway=road 2.0
+       switch highway=service 2.4
+       switch highway=track switch tracktype=grade1 2.5 6
+       switch highway=path 3
+       switch highway=footway|pedestrian|bridleway switch bicycle=yes|designated 3 10000
+       10000
+
+assign surfacepenalty = switch surface=unpaved|gravel|dirt|ground|sand|grass 2 0
+
+assign costfactor =
+       switch bikeaccess
+              add onewaypenalty add roadcost surfacepenalty
+              10000
+
+---context:node
+assign initialcost = 0
+`;
+
+let customIdP = null;
+let lastRouteError = '';
+function uploadProfile() {
+  if (!customIdP) {
+    customIdP = fetch(`${BROUTER}/profile`, { method: 'POST', body: MAIN_PROFILE })
+      .then(r => r.text())
+      .then(t => {
+        let j; try { j = JSON.parse(t); } catch (e) { throw new Error(t.slice(0, 200)); }
+        if (!j.profileid) throw new Error(j.error || 'profile upload failed');
+        return j.profileid;
+      })
+      .catch(e => { customIdP = null; throw e; });
+  }
+  return customIdP;
+}
+
+async function fetchRoute(a, b, brProfile) {
+  const url = `${BROUTER}?lonlats=${a.lng.toFixed(6)},${a.lat.toFixed(6)}|${b.lng.toFixed(6)},${b.lat.toFixed(6)}&profile=${encodeURIComponent(brProfile)}&alternativeidx=0&format=geojson`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 25000);
-  const pr = fetch(url, { signal: ctrl.signal })
-    .then(async r => {
-      const text = await r.text();
-      if (!r.ok) throw new Error(text.slice(0, 200));
-      const gj = JSON.parse(text);
-      const c = gj.features[0].geometry.coordinates;
-      return { coords: c.map(x => [x[1], x[0], x.length > 2 ? x[2] : null]), failed: false };
-    })
-    .catch(err => {
-      segCache.delete(k);           // retry next time
-      console.warn('route failed', err);
-      return straight(a, b, true);
-    })
-    .finally(() => clearTimeout(timer));
+  try {
+    const r = await fetch(url, { signal: ctrl.signal });
+    const text = await r.text();
+    if (!r.ok) throw new Error(text.slice(0, 200));
+    const gj = JSON.parse(text);
+    return gj.features[0].geometry.coordinates.map(x => [x[1], x[0], x.length > 2 ? x[2] : null]);
+  } finally { clearTimeout(timer); }
+}
+
+async function routeMain(a, b) {
+  try {
+    return await fetchRoute(a, b, await uploadProfile());
+  } catch (e) {
+    // the server may have dropped the uploaded profile: upload again once
+    customIdP = null;
+    return await fetchRoute(a, b, await uploadProfile());
+  }
+}
+
+function getSeg(a, b) {
+  const k = key(a, b);
+  if (segCache.has(k)) return segCache.get(k);
+  const P = PROFILES[profile];
+  const pr = (async () => {
+    if (P.custom) {
+      try { return { coords: await routeMain(a, b), failed: false }; }
+      catch (e) {
+        console.warn('main-road route failed', e);
+        lastRouteError = String(e.message || e);
+        segCache.delete(k);
+        try { return { coords: await fetchRoute(a, b, 'fastbike'), failed: false, fallback: true }; } catch (e2) {}
+      }
+    } else {
+      try { return { coords: await fetchRoute(a, b, P.brouter), failed: false }; }
+      catch (e) { console.warn('route failed', e); }
+    }
+    segCache.delete(k);           // retry next time
+    return straight(a, b, true);
+  })();
   segCache.set(k, pr);
   return pr;
 }
@@ -326,9 +431,10 @@ async function render() {
 
   lineLayer.clearLayers();
   track = [];
-  let d = 0, failedCount = 0;
+  let d = 0, failedCount = 0, fallbackCount = 0;
   segs.forEach((s, i) => {
     if (s.failed) failedCount++;
+    if (s.fallback) fallbackCount++;
     const ll = s.coords.map(c => [c[0], c[1]]);
     L.polyline(ll, { color: getCss('--accent'), weight: 5, opacity: .9, dashArray: s.failed ? '6 8' : null, interactive: false }).addTo(lineLayer);
     const hit = L.polyline(ll, { color: '#000', opacity: 0, weight: 22 }).addTo(lineLayer);
@@ -343,6 +449,7 @@ async function render() {
     });
   });
   if (failedCount) toast('道なりのルートが見つからない区間を直線（点線）でつなぎました');
+  else if (fallbackCount) toast(`大通り優先で計算できなかったため、通常のロードで計算しました（${lastRouteError.slice(0, 80)}）`);
   updateStats(); drawChart(); save();
 }
 
@@ -409,7 +516,7 @@ function drawChart(hoverD) {
   const g = chartGeom();
   $('tip').textContent = '';
   if (!g) {
-    if (track.length > 1) $('tip').textContent = '直線モードでは標高が出ません';
+    if (track.length > 1) $('tip').textContent = '標高データがありません';
     return;
   }
   const L0 = 34, R0 = 4, T0 = 16, B0 = 14, w = r.width - L0 - R0, h = r.height - T0 - B0;
