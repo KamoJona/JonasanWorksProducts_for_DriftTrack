@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Pocket Route</title>
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15181c" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Pocket Route">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+/* Layout: full-screen map, floating search on top, a bottom sheet with stats / elevation / actions */
+:root {
+  --bg: #ffffff;
+  --fg: #1b2026;
+  --muted: #66707a;
+  --line: #e2e6e9;
+  --surface: #f1f3f5;
+  --accent: #f2541b;       /* route line + primary button */
+  --accent-fg: #ffffff;
+  --start: #18935a;
+  --goal: #d23b3b;
+  --shadow: 0 6px 24px rgba(20, 28, 36, .18);
+  --font: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", system-ui, -apple-system, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15181c; --fg: #e8ecef; --muted: #9aa4ad; --line: #2b3137;
+    --surface: #20252b; --accent: #ff6a33; --accent-fg: #ffffff;
+    --start: #2fbf7a; --goal: #ff5f5f; --shadow: 0 6px 24px rgba(0,0,0,.5);
+    color-scheme: dark;
+  }
+}
+[hidden] { display: none !important; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; margin: 0; }
+body { font-family: var(--font); background: var(--bg); color: var(--fg); overflow: hidden; font-size: 14px; }
+button { font: inherit; color: inherit; }
+#map { position: absolute; inset: 0; background: var(--surface); }
+
+/* ---------- top search ---------- */
+.top {
+  position: absolute; z-index: 1000;
+  top: calc(env(safe-area-inset-top, 0px) + 10px);
+  left: max(12px, env(safe-area-inset-left, 0px));
+  right: max(12px, env(safe-area-inset-right, 0px));
+  display: flex; gap: 8px; align-items: flex-start;
+}
+.search { flex: 1; min-width: 0; background: var(--bg); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; }
+.search form { display: flex; }
+.search input {
+  flex: 1; min-width: 0; border: 0; background: transparent; color: var(--fg);
+  font: inherit; font-size: 16px; padding: 11px 12px; outline: none;
+}
+.search form button { border: 0; background: transparent; padding: 0 14px; color: var(--muted); }
+.results { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); max-height: 45vh; overflow-y: auto; }
+.results li button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.results li button small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.fab {
+  width: 44px; height: 44px; flex: none; border-radius: 12px; border: 0;
+  background: var(--bg); box-shadow: var(--shadow); display: grid; place-items: center;
+}
+.fab svg { width: 22px; height: 22px; }
+
+/* ---------- bottom sheet ---------- */
+.sheet {
+  position: absolute; z-index: 1000; left: 0; right: 0; bottom: 0;
+  background: var(--bg); border-radius: 16px 16px 0 0; box-shadow: var(--shadow);
+  padding: 6px max(12px, env(safe-area-inset-right, 0px)) calc(env(safe-area-inset-bottom, 0px) + 10px) max(12px, env(safe-area-inset-left, 0px));
+  display: flex; flex-direction: column; gap: 10px;
+}
+.handle { align-self: center; width: 100%; height: 18px; border: 0; background: transparent; display: grid; place-items: center; }
+.handle::before { content: ""; width: 40px; height: 4px; border-radius: 2px; background: var(--line); }
+.seg { display: grid; grid-template-columns: repeat(4, 1fr); background: var(--surface); border-radius: 10px; padding: 3px; gap: 3px; }
+.seg button { border: 0; background: transparent; padding: 7px 2px; border-radius: 8px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.seg button[aria-pressed="true"] { background: var(--bg); color: var(--fg); font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stat { min-width: 0; }
+.stat .k { font-size: 11px; color: var(--muted); letter-spacing: .04em; display: flex; gap: 4px; align-items: center; }
+.stat .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stat .v small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 2px; }
+.stat select { border: 0; background: var(--surface); color: var(--fg); font: inherit; font-size: 11px; border-radius: 6px; padding: 1px 2px; }
+.chart { position: relative; height: 86px; }
+.chart canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+.chart .tip { position: absolute; top: 2px; right: 4px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; pointer-events: none; }
+.chart .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 13px; text-align: center; line-height: 1.6; pointer-events: none; }
+.actions { display: grid; grid-template-columns: repeat(5, 1fr) 1.6fr; gap: 6px; }
+.actions button {
+  border: 0; background: var(--surface); border-radius: 10px; padding: 8px 2px 6px;
+  display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 11px; white-space: nowrap;
+}
+.actions button svg { width: 20px; height: 20px; }
+.actions button:disabled { opacity: .35; }
+.actions .primary { background: var(--accent); color: var(--accent-fg); font-weight: 700; font-size: 13px; }
+.actions .danger { color: var(--goal); }
+.sheet.collapsed .chart, .sheet.collapsed .seg { display: none; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- markers ---------- */
+.wp { width: 22px; height: 22px; border-radius: 50%; border: 3px solid #fff; background: var(--accent); box-shadow: 0 1px 4px rgba(0,0,0,.4);
+  color: #fff; font: 700 10px/16px var(--font); text-align: center; }
+.wp.via { width: 16px; height: 16px; background: #fff; border: 3px solid var(--accent); }
+.wp.start { background: var(--start); }
+.wp.goal { background: var(--goal); }
+.hover-dot { width: 14px; height: 14px; border-radius: 50%; background: var(--fg); border: 3px solid var(--bg); }
+.leaflet-popup-content { margin: 10px 12px; }
+.pop { display: flex; gap: 6px; }
+.pop button { border: 0; border-radius: 8px; padding: 6px 10px; background: #eef0f2; color: #1b2026; font-size: 13px; }
+.pop button.del { background: #fde8e8; color: #c22; }
+
+/* ---------- busy / toast ---------- */
+.busy { position: absolute; z-index: 1001; left: 50%; transform: translateX(-50%); bottom: 100%; margin-bottom: 8px;
+  background: var(--fg); color: var(--bg); padding: 6px 12px; border-radius: 999px; font-size: 12px; }
+.toast { position: fixed; z-index: 2000; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 64px); transform: translateX(-50%);
+  background: var(--fg); color: var(--bg); padding: 9px 14px; border-radius: 10px; font-size: 13px; max-width: 90vw; box-shadow: var(--shadow); }
+
+/* ---------- save dialog ---------- */
+.modal { position: fixed; inset: 0; z-index: 3000; background: rgba(0,0,0,.4); display: flex; align-items: flex-end; justify-content: center; }
+.modal .box { width: 100%; max-width: 520px; background: var(--bg); border-radius: 16px 16px 0 0;
+  padding: 18px max(16px, env(safe-area-inset-right, 0px)) calc(env(safe-area-inset-bottom, 0px) + 16px) max(16px, env(safe-area-inset-left, 0px));
+  display: flex; flex-direction: column; gap: 12px; }
+.modal h2 { margin: 0; font-size: 17px; }
+.modal label { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.modal input { font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); }
+.modal .row { display: flex; gap: 8px; }
+.modal .row button { flex: 1; border: 0; border-radius: 10px; padding: 12px; font-weight: 700; background: var(--surface); }
+.modal .row button.primary { background: var(--accent); color: var(--accent-fg); }
+.modal p { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
+.modal .ghost { border: 0; background: transparent; color: var(--muted); padding: 6px; }
+.leaflet-control-attribution { font-size: 9px; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="top">
+  <div class="search">
+    <form id="searchForm" role="search">
+      <input id="q" type="search" placeholder="場所を検索（例：江ノ島）" autocomplete="off" enterkeyhint="search">
+      <button type="submit" aria-label="検索">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      </button>
+    </form>
+    <ul class="results" id="results" hidden></ul>
+  </div>
+  <button class="fab" id="locate" aria-label="現在地へ移動">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+  </button>
+</div>
+
+<div class="sheet" id="sheet">
+  <div class="busy" id="busy" hidden>ルート計算中…</div>
+  <button class="handle" id="handle" aria-label="パネルを開閉"></button>
+  <div class="seg" id="profiles" role="group" aria-label="ルートの種類"></div>
+  <div class="stats">
+    <div class="stat"><div class="k">距離</div><div class="v" id="sDist">0.0<small>km</small></div></div>
+    <div class="stat"><div class="k">獲得標高</div><div class="v" id="sUp">0<small>m</small></div></div>
+    <div class="stat"><div class="k">時間
+      <select id="speed" aria-label="平均速度"></select></div><div class="v" id="sTime">0:00</div></div>
+  </div>
+  <div class="chart" id="chart">
+    <canvas id="elev"></canvas>
+    <div class="tip" id="tip"></div>
+    <div class="empty" id="empty">地図をタップしてスタート地点を置きます<br>続けてタップすると道なりにルートがつながります</div>
+  </div>
+  <div class="actions">
+    <button id="undo" aria-label="元に戻す"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>戻す</button>
+    <button id="loop" aria-label="スタート地点へ戻るルートにする"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>周回</button>
+    <button id="outback" aria-label="同じ道で往復"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h14l-3-3M20 16H6l3 3"/></svg>往復</button>
+    <button id="reverse" aria-label="向きを反転"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l-3-3M17 20V4l3 3"/></svg>反転</button>
+    <button id="clear" class="danger" aria-label="ルートを消去"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span>消去</span></button>
+    <button id="save" class="primary" aria-label="GPXで保存"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>GPX保存</button>
+  </div>
+</div>
+
+<div class="modal" id="modal" hidden>
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="mTitle">
+    <h2 id="mTitle">GPXを保存</h2>
+    <label>ルート名<input id="rname" type="text" maxlength="60"></label>
+    <div class="row">
+      <button class="primary" id="share">アプリに送る</button>
+      <button id="download">ファイルに保存</button>
+    </div>
+    <p>「アプリに送る」を押すと共有メニューが開きます。COOSPOのアプリを選ぶと、そのまま取り込めます。一覧にない場合は「ファイルに保存」で保存してから、COOSPOのアプリで読み込んでください。</p>
+    <button class="ghost" id="mClose">閉じる</button>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(() => {
+'use strict';
+
+/* ================= settings ================= */
+const PROFILES = {
+  road:  { label: 'ロード',   brouter: 'fastbike',            speed: 24 },
+  quiet: { label: '裏道ロード', brouter: 'fastbike-lowtraffic', speed: 22 },
+  city:  { label: '街乗り',   brouter: 'trekking',            speed: 15 },
+  line:  { label: '直線',     brouter: null,                  speed: 20 },
+};
+const SPEEDS = [12, 15, 18, 20, 22, 24, 26, 28, 30];
+const STORE_KEY = 'pocket-route-v1';
+const BROUTER = 'https://brouter.de/brouter';
+
+/* ================= state ================= */
+let points = [];            // [{lat,lng}]
+let profile = 'road';
+let speed = 24;
+let routeName = '';
+let undoStack = [];
+let track = [];             // [{lat,lng,ele,d}]  d = cumulative km
+let version = 0;
+const segCache = new Map(); // key -> Promise<{coords, failed}>
+
+const $ = id => document.getElementById(id);
+
+/* ================= map ================= */
+const map = L.map('map', { zoomControl: false, attributionControl: true, tap: true });
+const gsi = L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
+  maxZoom: 18, attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a> | ルート: <a href="https://brouter.de/" target="_blank" rel="noopener">BRouter</a> (© OpenStreetMap)'
+});
+const gsiStd = L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png', {
+  maxZoom: 18, attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a> | ルート: BRouter (© OpenStreetMap)'
+});
+const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> | ルート: BRouter'
+});
+gsi.addTo(map);
+L.control.layers({ '淡色地図': gsi, '標準地図': gsiStd, 'OpenStreetMap': osm }, null, { position: 'topright' }).addTo(map);
+// push the layer control below the search bar
+map.getContainer().querySelector('.leaflet-top.leaflet-right').style.marginTop = 'calc(env(safe-area-inset-top, 0px) + 58px)';
+
+const lineLayer = L.layerGroup().addTo(map);
+const markerLayer = L.layerGroup().addTo(map);
+let hoverMarker = null;
+let meMarker = null;
+
+/* ================= persistence ================= */
+function save() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({ points, profile, speed, routeName, view: [map.getCenter(), map.getZoom()] })); } catch (e) {}
+}
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+    if (!s) return null;
+    if (Array.isArray(s.points)) points = s.points.filter(p => p && isFinite(p.lat) && isFinite(p.lng)).map(p => ({ lat: +p.lat, lng: +p.lng }));
+    if (PROFILES[s.profile]) profile = s.profile;
+    if (SPEEDS.includes(s.speed)) speed = s.speed;
+    if (typeof s.routeName === 'string') routeName = s.routeName;
+    return s;
+  } catch (e) { return null; }
+}
+
+/* ================= routing ================= */
+const key = (a, b) => `${profile}|${a.lat.toFixed(6)},${a.lng.toFixed(6)}|${b.lat.toFixed(6)},${b.lng.toFixed(6)}`;
+const straight = (a, b, failed) => ({ coords: [[a.lat, a.lng, null], [b.lat, b.lng, null]], failed });
+
+function getSeg(a, b) {
+  const p = PROFILES[profile].brouter;
+  if (!p) return Promise.resolve(straight(a, b, false));
+  const k = key(a, b);
+  if (segCache.has(k)) return segCache.get(k);
+  const url = `${BROUTER}?lonlats=${a.lng.toFixed(6)},${a.lat.toFixed(6)}|${b.lng.toFixed(6)},${b.lat.toFixed(6)}&profile=${p}&alternativeidx=0&format=geojson`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 25000);
+  const pr = fetch(url, { signal: ctrl.signal })
+    .then(async r => {
+      const text = await r.text();
+      if (!r.ok) throw new Error(text.slice(0, 200));
+      const gj = JSON.parse(text);
+      const c = gj.features[0].geometry.coordinates;
+      return { coords: c.map(x => [x[1], x[0], x.length > 2 ? x[2] : null]), failed: false };
+    })
+    .catch(err => {
+      segCache.delete(k);           // retry next time
+      console.warn('route failed', err);
+      return straight(a, b, true);
+    })
+    .finally(() => clearTimeout(timer));
+  segCache.set(k, pr);
+  return pr;
+}
+
+/* ================= geometry ================= */
+function hav(a, b) {
+  const R = 6371.0088, toR = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * toR, dLng = (b[1] - a[1]) * toR;
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * toR) * Math.cos(b[0] * toR) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(s));
+}
+function ascent(t) {
+  const thr = 3; let gain = 0, ref = null;
+  for (const p of t) {
+    if (p.ele == null) continue;
+    if (ref == null) { ref = p.ele; continue; }
+    if (p.ele - ref >= thr) { gain += p.ele - ref; ref = p.ele; }
+    else if (ref - p.ele >= thr) ref = p.ele;
+  }
+  return gain;
+}
+
+/* ================= render ================= */
+async function render() {
+  const v = ++version;
+  drawMarkers();
+  updateButtons();
+  if (points.length < 2) {
+    lineLayer.clearLayers(); track = [];
+    updateStats(); drawChart(); save();
+    return;
+  }
+  const pairs = points.slice(1).map((b, i) => [points[i], b]);
+  const slow = setTimeout(() => { if (v === version) $('busy').hidden = false; }, 250);
+  const segs = await Promise.all(pairs.map(([a, b]) => getSeg(a, b)));
+  clearTimeout(slow);
+  if (v !== version) return;
+  $('busy').hidden = true;
+
+  lineLayer.clearLayers();
+  track = [];
+  let d = 0, failedCount = 0;
+  segs.forEach((s, i) => {
+    if (s.failed) failedCount++;
+    const ll = s.coords.map(c => [c[0], c[1]]);
+    L.polyline(ll, { color: getCss('--accent'), weight: 5, opacity: .9, dashArray: s.failed ? '6 8' : null, interactive: false }).addTo(lineLayer);
+    const hit = L.polyline(ll, { color: '#000', opacity: 0, weight: 22 }).addTo(lineLayer);
+    hit.on('click', e => { L.DomEvent.stopPropagation(e); insertPoint(i + 1, e.latlng); });
+    s.coords.forEach((c, j) => {
+      if (track.length && j === 0) {
+        const last = track[track.length - 1];
+        if (Math.abs(last.lat - c[0]) < 1e-7 && Math.abs(last.lng - c[1]) < 1e-7) return;
+      }
+      if (track.length) d += hav([track[track.length - 1].lat, track[track.length - 1].lng], c);
+      track.push({ lat: c[0], lng: c[1], ele: c[2], d });
+    });
+  });
+  if (failedCount) toast('道なりのルートが見つからない区間を直線（点線）でつなぎました');
+  updateStats(); drawChart(); save();
+}
+
+function drawMarkers() {
+  markerLayer.clearLayers();
+  points.forEach((p, i) => {
+    const isStart = i === 0, isGoal = i === points.length - 1 && i > 0;
+    const cls = isStart ? 'start' : isGoal ? 'goal' : 'via';
+    const label = isStart ? 'S' : isGoal ? 'G' : '';
+    const size = cls === 'via' ? 16 : 22;
+    const icon = L.divIcon({ className: '', html: `<div class="wp ${cls}">${label}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+    const m = L.marker([p.lat, p.lng], { icon, draggable: true, zIndexOffset: isGoal ? 1000 : isStart ? 500 : 0, autoPan: true });
+    m.on('dragstart', () => pushUndo());
+    m.on('dragend', () => { const ll = m.getLatLng(); points[i] = { lat: ll.lat, lng: ll.lng }; render(); });
+    m.on('click', () => {
+      const box = document.createElement('div'); box.className = 'pop';
+      const del = document.createElement('button'); del.className = 'del'; del.textContent = 'この地点を削除';
+      del.onclick = () => { map.closePopup(); pushUndo(); points.splice(i, 1); render(); };
+      box.appendChild(del);
+      L.popup({ closeButton: false, offset: [0, -6] }).setLatLng(m.getLatLng()).setContent(box).openOn(map);
+    });
+    m.addTo(markerLayer);
+  });
+}
+
+function updateStats() {
+  const km = track.length ? track[track.length - 1].d : 0;
+  $('sDist').innerHTML = `${km.toFixed(1)}<small>km</small>`;
+  $('sUp').innerHTML = `${Math.round(ascent(track)).toLocaleString()}<small>m</small>`;
+  const min = Math.round(km / speed * 60);
+  $('sTime').textContent = `${Math.floor(min / 60)}:${String(min % 60).padStart(2, '0')}`;
+  $('empty').hidden = points.length > 0 && track.length > 0;
+  if (points.length === 1) $('empty').innerHTML = '次の地点をタップしてください';
+  else if (points.length === 0) $('empty').innerHTML = '地図をタップしてスタート地点を置きます<br>続けてタップすると道なりにルートがつながります';
+}
+
+function updateButtons() {
+  $('undo').disabled = undoStack.length === 0;
+  $('loop').disabled = points.length < 2;
+  $('outback').disabled = points.length < 2;
+  $('reverse').disabled = points.length < 2;
+  $('clear').disabled = points.length === 0;
+  $('save').disabled = points.length < 2;
+}
+
+/* ================= elevation chart ================= */
+const cv = $('elev');
+function getCss(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+function chartGeom() {
+  const pts = track.filter(p => p.ele != null);
+  if (pts.length < 2) return null;
+  let lo = Infinity, hi = -Infinity;
+  for (const p of pts) { lo = Math.min(lo, p.ele); hi = Math.max(hi, p.ele); }
+  const pad = Math.max(10, (hi - lo) * .15);
+  return { pts, lo: Math.max(0, lo - pad), hi: hi + pad, total: track[track.length - 1].d || 1 };
+}
+function drawChart(hoverD) {
+  const r = cv.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, r.width, r.height);
+  const g = chartGeom();
+  $('tip').textContent = '';
+  if (!g) {
+    if (track.length > 1) $('tip').textContent = '直線モードでは標高が出ません';
+    return;
+  }
+  const L0 = 34, R0 = 4, T0 = 16, B0 = 14, w = r.width - L0 - R0, h = r.height - T0 - B0;
+  const X = d => L0 + d / g.total * w, Y = e => T0 + (1 - (e - g.lo) / (g.hi - g.lo)) * h;
+  const muted = getCss('--muted'), line = getCss('--line'), accent = getCss('--accent');
+  ctx.font = '10px ' + getCss('--font');
+  ctx.fillStyle = muted; ctx.strokeStyle = line; ctx.lineWidth = 1;
+  // grid: 3 horizontal lines
+  for (let i = 0; i <= 2; i++) {
+    const e = g.lo + (g.hi - g.lo) * i / 2, y = Y(e);
+    ctx.beginPath(); ctx.moveTo(L0, y); ctx.lineTo(L0 + w, y); ctx.stroke();
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(Math.round(e) + 'm', L0 - 4, y);
+  }
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText('0', L0, T0 + h + 2);
+  ctx.textAlign = 'right'; ctx.fillText(g.total.toFixed(1) + 'km', L0 + w, T0 + h + 2);
+  // area
+  ctx.beginPath(); ctx.moveTo(X(g.pts[0].d), T0 + h);
+  for (const p of g.pts) ctx.lineTo(X(p.d), Y(p.ele));
+  ctx.lineTo(X(g.pts[g.pts.length - 1].d), T0 + h); ctx.closePath();
+  ctx.globalAlpha = .22; ctx.fillStyle = accent; ctx.fill(); ctx.globalAlpha = 1;
+  ctx.beginPath();
+  g.pts.forEach((p, i) => i ? ctx.lineTo(X(p.d), Y(p.ele)) : ctx.moveTo(X(p.d), Y(p.ele)));
+  ctx.strokeStyle = accent; ctx.lineWidth = 1.8; ctx.stroke();
+  if (hoverD != null) {
+    const p = nearest(hoverD);
+    ctx.strokeStyle = getCss('--fg'); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(X(p.d), T0); ctx.lineTo(X(p.d), T0 + h); ctx.stroke();
+    $('tip').textContent = `${p.d.toFixed(1)}km ・ 標高 ${p.ele != null ? Math.round(p.ele) + 'm' : '-'}`;
+  }
+  cv._geom = { L0, w, total: g.total };
+}
+function nearest(d) {
+  let lo = 0, hi = track.length - 1;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (track[m].d < d) lo = m + 1; else hi = m; }
+  return track[lo];
+}
+function chartHover(ev) {
+  if (!cv._geom || track.length < 2) return;
+  const r = cv.getBoundingClientRect(), gm = cv._geom;
+  const d = Math.min(gm.total, Math.max(0, (ev.clientX - r.left - gm.L0) / gm.w * gm.total));
+  drawChart(d);
+  const p = nearest(d);
+  if (!hoverMarker) hoverMarker = L.marker([p.lat, p.lng], { icon: L.divIcon({ className: '', html: '<div class="hover-dot"></div>', iconSize: [14, 14], iconAnchor: [7, 7] }), interactive: false, zIndexOffset: 2000 }).addTo(map);
+  else hoverMarker.setLatLng([p.lat, p.lng]);
+}
+function chartLeave() {
+  if (hoverMarker) { map.removeLayer(hoverMarker); hoverMarker = null; }
+  drawChart();
+}
+cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); chartHover(e); });
+cv.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' || e.buttons) chartHover(e); });
+cv.addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') chartLeave(); });
+cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') chartLeave(); });
+window.addEventListener('resize', () => drawChart());
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => render());
+
+/* ================= editing ================= */
+function pushUndo() {
+  undoStack.push(points.map(p => ({ ...p })));
+  if (undoStack.length > 100) undoStack.shift();
+}
+function insertPoint(idx, ll) { pushUndo(); points.splice(idx, 0, { lat: ll.lat, lng: ll.lng }); render(); }
+
+map.on('click', e => {
+  $('results').hidden = true;
+  pushUndo(); points.push({ lat: e.latlng.lat, lng: e.latlng.lng }); render();
+});
+$('undo').onclick = () => { if (!undoStack.length) return; points = undoStack.pop(); render(); };
+$('loop').onclick = () => {
+  const a = points[0], b = points[points.length - 1];
+  if (a.lat === b.lat && a.lng === b.lng) { toast('すでにスタート地点に戻っています'); return; }
+  pushUndo(); points.push({ ...a }); render();
+};
+$('outback').onclick = () => { pushUndo(); points = points.concat(points.slice(0, -1).reverse().map(p => ({ ...p }))); render(); };
+$('reverse').onclick = () => { pushUndo(); points.reverse(); render(); };
+let clearArmed = null;
+$('clear').onclick = () => {
+  const lbl = $('clear').querySelector('span');
+  if (!clearArmed) {
+    lbl.textContent = 'もう一度'; clearArmed = setTimeout(() => { lbl.textContent = '消去'; clearArmed = null; }, 2500);
+    return;
+  }
+  clearTimeout(clearArmed); clearArmed = null; lbl.textContent = '消去';
+  pushUndo(); points = []; render();
+};
+$('handle').onclick = () => { $('sheet').classList.toggle('collapsed'); setTimeout(() => drawChart(), 0); };
+
+/* profile buttons */
+function buildProfiles() {
+  const box = $('profiles'); box.innerHTML = '';
+  for (const [k, p] of Object.entries(PROFILES)) {
+    const b = document.createElement('button');
+    b.textContent = p.label; b.setAttribute('aria-pressed', String(k === profile));
+    b.onclick = () => {
+      if (k === profile) return;
+      profile = k; speed = PROFILES[k].speed; buildSpeed(); buildProfiles(); render();
+    };
+    box.appendChild(b);
+  }
+}
+function buildSpeed() {
+  const s = $('speed'); s.innerHTML = '';
+  for (const v of SPEEDS) { const o = document.createElement('option'); o.value = v; o.textContent = v + 'km/h'; if (v === speed) o.selected = true; s.appendChild(o); }
+}
+$('speed').onchange = e => { speed = +e.target.value; updateStats(); save(); };
+
+/* ================= search ================= */
+$('searchForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const q = $('q').value.trim(); if (!q) return;
+  $('q').blur();
+  const ul = $('results'); ul.innerHTML = '<li><button disabled>検索中…</button></li>'; ul.hidden = false;
+  try {
+    const c = map.getCenter();
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=ja&countrycodes=jp&q=${encodeURIComponent(q)}&viewbox=${c.lng - 1},${c.lat + 1},${c.lng + 1},${c.lat - 1}`;
+    const r = await fetch(url, { headers: { 'Accept': 'application/json' } });
+    const list = await r.json();
+    ul.innerHTML = '';
+    if (!list.length) { ul.innerHTML = '<li><button disabled>見つかりませんでした</button></li>'; return; }
+    for (const it of list) {
+      const li = document.createElement('li'); const b = document.createElement('button');
+      const parts = (it.display_name || '').split(',').map(s => s.trim());
+      b.textContent = it.name || parts[0];
+      const sm = document.createElement('small'); sm.textContent = parts.slice(1, 4).reverse().join(' '); b.appendChild(sm);
+      b.onclick = () => { ul.hidden = true; map.setView([+it.lat, +it.lon], 15); };
+      li.appendChild(b); ul.appendChild(li);
+    }
+  } catch (err) {
+    ul.innerHTML = '<li><button disabled>検索できませんでした。通信状態を確認してください</button></li>';
+  }
+});
+$('q').addEventListener('input', () => { if (!$('q').value) $('results').hidden = true; });
+
+/* ================= location ================= */
+$('locate').onclick = () => {
+  if (!navigator.geolocation) { toast('この端末では現在地を取得できません'); return; }
+  navigator.geolocation.getCurrentPosition(pos => {
+    const ll = [pos.coords.latitude, pos.coords.longitude];
+    map.setView(ll, Math.max(map.getZoom(), 15));
+    if (!meMarker) meMarker = L.circleMarker(ll, { radius: 7, color: '#fff', weight: 3, fillColor: '#2b7bff', fillOpacity: 1, interactive: false }).addTo(map);
+    else meMarker.setLatLng(ll);
+  }, () => toast('現在地を取得できませんでした。位置情報の許可を確認してください'), { enableHighAccuracy: true, timeout: 10000 });
+};
+
+/* ================= GPX ================= */
+const esc = s => s.replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+function defaultName() {
+  const d = new Date();
+  return `ルート ${d.getMonth() + 1}月${d.getDate()}日 ${track.length ? track[track.length - 1].d.toFixed(0) : 0}km`;
+}
+function buildGpx(name) {
+  const pts = track.map(p => `      <trkpt lat="${p.lat.toFixed(6)}" lon="${p.lng.toFixed(6)}">${p.ele != null ? `<ele>${(+p.ele).toFixed(1)}</ele>` : ''}</trkpt>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Pocket Route" xmlns="http://www.topografix.com/GPX/1/1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">
+  <metadata><name>${esc(name)}</name><time>${new Date().toISOString()}</time></metadata>
+  <trk>
+    <name>${esc(name)}</name>
+    <type>cycling</type>
+    <trkseg>
+${pts}
+    </trkseg>
+  </trk>
+</gpx>
+`;
+}
+const fileName = name => (name.replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '') || 'route') + '.gpx';
+
+function openSave() {
+  if (track.length < 2) return;
+  $('rname').value = routeName || defaultName();
+  $('modal').hidden = false;
+}
+function closeSave() { $('modal').hidden = true; }
+$('save').onclick = openSave;
+$('mClose').onclick = closeSave;
+$('modal').addEventListener('click', e => { if (e.target === $('modal')) closeSave(); });
+
+function currentFile(type) {
+  const name = $('rname').value.trim() || defaultName();
+  routeName = $('rname').value.trim(); save();
+  return new File([buildGpx(name)], fileName(name), { type });
+}
+$('share').onclick = async () => {
+  for (const type of ['application/gpx+xml', 'application/octet-stream']) {
+    const f = currentFile(type);
+    if (navigator.canShare && navigator.canShare({ files: [f] })) {
+      try { await navigator.share({ files: [f], title: f.name }); closeSave(); }
+      catch (e) { if (e.name !== 'AbortError') toast('共有できませんでした。「ファイルに保存」を使ってください'); }
+      return;
+    }
+  }
+  toast('このブラウザは共有に対応していません。「ファイルに保存」を使ってください');
+};
+$('download').onclick = () => {
+  const f = currentFile('application/gpx+xml');
+  const url = URL.createObjectURL(f);
+  const a = document.createElement('a'); a.href = url; a.download = f.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  toast(`${f.name} を保存しました`);
+  closeSave();
+};
+
+/* ================= toast ================= */
+let toastTimer;
+function toast(msg) {
+  let t = document.querySelector('.toast');
+  if (!t) { t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); document.body.appendChild(t); }
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
+}
+
+/* ================= boot ================= */
+const saved = load();
+buildProfiles(); buildSpeed();
+if (points.length >= 2) map.fitBounds(L.latLngBounds(points.map(p => [p.lat, p.lng])), { paddingTopLeft: [30, 80], paddingBottomRight: [30, 300] });
+else if (saved && saved.view) map.setView(saved.view[0], saved.view[1]);
+else map.setView([35.6812, 139.7671], 13);
+map.on('moveend', save);
+render();
+})();
+</script>
+</body>
+</html>
